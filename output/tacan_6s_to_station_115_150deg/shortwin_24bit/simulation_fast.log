@@ -1,0 +1,27 @@
+#-----------------------------------------------------------
+# xsim v2020.2 (64-bit)
+# SW Build 3064766 on Wed Nov 18 09:12:45 MST 2020
+# IP Build 3064653 on Wed Nov 18 14:17:31 MST 2020
+# Start of session at: Tue Dec 22 17:12:36 2026
+# Process ID: 10272
+# Current directory: C:/Users/13356/Documents/GPT_Project/Tacan/output/tacan_6s_to_station_115_150deg/shortwin_24bit
+# Command line: xsim.exe -log simulation_fast.log -mode tcl -source {xsim.dir/tacan_shortwin24_fast/xsim_script.tcl}
+# Log file: C:/Users/13356/Documents/GPT_Project/Tacan/output/tacan_6s_to_station_115_150deg/shortwin_24bit/simulation_fast.log
+# Journal file: C:/Users/13356/Documents/GPT_Project/Tacan/output/tacan_6s_to_station_115_150deg/shortwin_24bit\xsim.jou
+#-----------------------------------------------------------
+source xsim.dir/tacan_shortwin24_fast/xsim_script.tcl
+# xsim {tacan_shortwin24_fast} -testplusarg skip_idle -autoloadwcfg -runall
+Vivado Simulator 2020.2
+Time resolution is 1 fs
+run -all
+REPLAY: 1250000 samples at 5000000 Hz with sys_clk=65000000 Hz, gate=367002
+FIT 1: start_tick=8729 end_tick=4342058 aux_groups=8
+FIT 2: start_tick=4342058 end_tick=8675387 aux_groups=8
+RESULT 1: status=0 valid=1 angle=115.565125 truth_mid=115.584113
+FIT 3: start_tick=8675387 end_tick=13008729 aux_groups=8
+RESULT 2: status=0 valid=1 angle=115.979706 truth_mid=115.973002
+SUMMARY: samples=42715 skipped=1207285 peaks=1804 fit_starts=3 results=2 valid=2 fifo_full_cycles=0
+$finish called at time : 8851677277144 fs : File "C:/Users/13356/Documents/GPT_Project/Tacan/output/tacan_6s_115_150deg/shortwin_24bit/tb_tacan_shortwin24.sv" Line 93
+run: Time (s): cpu = 00:00:00 ; elapsed = 00:01:15 . Memory (MB): peak = 916.547 ; gain = 0.000
+exit
+INFO: [Common 17-206] Exiting xsim at Tue Dec 22 17:13:53 2026...

@@ -1,0 +1,12 @@
+{
+  "source": "../baseband.f32",
+  "samples": 1250000,
+  "duration_s": 0.25,
+  "sample_rate_hz": 5000000,
+  "sys_clk_hz": 65000000,
+  "counts_per_amplitude": 1048576,
+  "gate_counts": 367002,
+  "peak_counts": 1487319,
+  "samples_above_16_bits": 63062,
+  "truth_mid_deg": "bearing from aircraft to station"
+}

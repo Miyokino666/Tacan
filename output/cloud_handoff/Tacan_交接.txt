@@ -1,0 +1,16 @@
+Tacan / LibreSDR 联调交接
+
+当前任务
+用左板播放塔康仿真包络的前 3 秒、右板保存原始 IQ，再在 MATLAB 画一张完整 3 秒的收发幅度叠加图。暂不做实测数据的 Vivado 回放。已完成基带生成、3 秒发射文件和 MATLAB 脚本验证。右板的实测 rx_iq.bin 待录制。
+
+板卡与测试链路
+两块板均为 Zynq XA7Z020 + AD9363BBCZ，从 SD 卡启动 LibreSDR v0.38-dirty。Windows 上两板都曾通过 IIO Oscilloscope 连通，并做过单音收发。串口用于控制台，IIO 各用实际连通的 ip: 或 usb: URI。换电脑后重新确认 COM、IP 和 URI。原理图确认 J5 是 TX1、J4 是 RX1。用左板 J5、带衰减器的同轴、右板 J4 构成隔离台架，测试载频避开航空导航频段。IIO 发射设备曾显示为 cf-ad9361-dds-core-lpc，接收为 cf-ad9361-lpc。
+
+解压后从本文件所在目录打开 MATLAB
+- compare_libresdr_3s.m 绘制一张图。实测 IQ 放到 output/tacan_6s_to_station_115_150deg/rf_compare_3s/rx_iq.bin，运行 compare_libresdr_3s。输入应为单路交错小端 int16 IQ，采样率 5 MS/s。脚本会定位发射段、求接收幅度并用固定比例叠图，已通过模拟回采验证。
+- output/tacan_6s_to_station_115_150deg/rf_compare_3s/tx_iq_3s.bin 是现成的 3 秒播放文件，单路交错小端 int16 IQ，5 MS/s，共 60,000,000 字节。用前先核对实际板卡的发射格式。MATLAB 执行 compare_libresdr_3s('prepare') 可从已有基带重新生成该文件。
+- output/tacan_6s_to_station_115_150deg/baseband.f32 是 6 秒无噪包络，5 MS/s，实数、小端 float32，无文件头，共 120,000,000 字节。bearing_truth.csv 同时写明机上看台站的方位 115°→150°，以及台站径向 295°→330°。运行 generate_tacan_6s_115_150deg 可以重新生成这组数据。
+- 同目录下 shortwin_24bit 保存前 0.25 秒的 24 位测试台、刺激和 XSim 结果。两窗输出 115.565°、115.980°，误差 −0.019°、+0.007°。这是数字仿真，完整板级 Vivado 原工程仍在原电脑。
+
+下一步验收
+在隔离台架上先录右板 IQ，再启动左板播放一次。实际录制 8 秒且确认为单路交错 int16 IQ 时，rx_iq.bin 应为 160,000,000 字节。保留原始 IQ 并在本地 MATLAB 运行对比脚本。让另一台 GPT 继续处理时，先交给它本说明、角度真值 CSV 和解压后的目录。
