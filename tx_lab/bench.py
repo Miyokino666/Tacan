@@ -48,7 +48,7 @@ def check(value, name):
     return value
 
 
-def stream(lib, uri, frames=None):
+def stream(lib, uri, frames=None, stage=lambda _: None, stop=None):
     ctx = check(lib.create_context_from_uri(uri.encode()), "IIO context")
     buf = None
     armed = False
@@ -68,6 +68,7 @@ def stream(lib, uri, frames=None):
     try:
         if lib.context_set_timeout(ctx, 3000) < 0:
             raise RuntimeError("timeout setup failed")
+        stage("读取板卡参数")
         phy = check(lib.context_find_device(ctx,b"ad9361-phy"), "PHY")
         dac = check(lib.context_find_device(ctx,b"cf-ad9361-dds-core-lpc"), "DAC")
         lo = channel(phy, "altvoltage1")
@@ -77,6 +78,9 @@ def stream(lib, uri, frames=None):
         info = (read(lo,"frequency"), read(tx[0],"sampling_frequency"), read(iq[0],"sampling_frequency"))
         if frames is None:
             return info
+        if stop is not None and stop.is_set():
+            return
+        stage("配置发送板")
         armed = True
         for ch in tx:
             setval(ch, "hardwaregain", MUTE)
@@ -101,6 +105,8 @@ def stream(lib, uri, frames=None):
             if n != data.nbytes:
                 raise RuntimeError(f"Short push: {n}/{data.nbytes}")
         push(silence)
+        if stop is not None and stop.is_set():
+            return
         setval(tx[0],"hardwaregain",-60)
         for data in frames:
             if data.shape != (BLOCK,2) or data.dtype != np.dtype('<i2') or not data.flags.c_contiguous:

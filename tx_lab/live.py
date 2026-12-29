@@ -1,6 +1,8 @@
 """Live bearing control. Only the worker owns the IIO context."""
 import queue
-import threading
+import multiprocessing as mp
+
+TIMEOUT=8
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -35,10 +37,10 @@ def frames(motion, commands, events, stop):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("方位联调  |  LibreSDR TX1")
-        self.events = queue.Queue()
+        root.title("方位联调  |  LibreSDR TX1 · v1.1")
+        self.ctx = mp.get_context("spawn")
         self.active = self.closing = False
-        self.stop = threading.Event()
+        self.job = None
         self.uri = tk.StringVar()
         self.route = tk.StringVar(value='最短')
         self.fields = [tk.StringVar(value=x) for x in ('115','150','6')]
@@ -88,7 +90,9 @@ class App:
         self.active=on
         for w in [self.preview,self.send,self.entry,self.probe]:
             w.configure(state='disabled' if on else 'normal')
-        for w in self.edits+[self.halt]:
+        self.halt.configure(text='取消检查' if mode=='probe' else '停止发送 / 预览',
+                            state='normal' if on else 'disabled')
+        for w in self.edits:
             w.configure(state='normal' if on and mode!='probe' else 'disabled')
 
     def values(self):
@@ -113,58 +117,92 @@ class App:
         if mode=='send' and not messagebox.askyesno('确认封闭台架',
             f'确认 {uri} 是发送板，已拆除天线、接好同轴衰减器并在屏蔽箱内？\n将持续发送至手动停止。',default='no'):
             return
-        self.commands=queue.Queue()
-        self.stop.clear()
+        self.commands=self.ctx.Queue()
+        self.commands.cancel_join_thread()
+        self.events=self.ctx.Queue()
+        self.stop=self.ctx.Event()
+        self.cancelled=False
+        self.deadline=time.monotonic()+TIMEOUT
+        self.stage='启动任务'
         self.busy(True,mode)
         self.angle.set('— °')
         self.status.set({'probe':'正在读取…','preview':'离线预览 · 不连接板卡','send':'正在配置发送板…'}[mode])
         self.mode=mode
-        threading.Thread(target=self.worker,args=(mode,uri,motion)).start()
-
-    def worker(self,mode,uri,motion):
+        self.job=self.ctx.Process(target=worker,daemon=True,
+            args=(mode,uri,motion,self.commands,self.events,self.stop))
         try:
-            data=frames(motion,self.commands,self.events,self.stop)
-            if mode=='probe':
-                a,b,d=bench.stream(bench.library(),uri)
-                result=f'读取成功 · TX LO {a/1e6:g} MHz · PHY {b/1e6:g} MSPS · DMA {d/1e6:g} MSPS'
-            elif mode=='preview':
-                deadline=time.monotonic()
-                for _ in data:
-                    deadline+=DT
-                    self.stop.wait(max(0,deadline-time.monotonic()))
-                result='预览已停止'
-            else:
-                bench.stream(bench.library(),uri,data)
-                result='已结束推流，发送衰减已调至最大'
-            self.events.put(('done',result))
+            self.job.start()
         except Exception as exc:
-            self.events.put(('error',str(exc)))
+            self.finish(str(exc),True)
 
-    def tick(self):
+    def finish(self,text,error=False):
+        if self.job.pid is not None:
+            self.job.join(.15)
+            if self.job.is_alive():
+                self.job.terminate()
+                self.job.join(.25)
+            if not self.job.is_alive():
+                self.job.close()
+        self.job=None
+        self.commands.close()
+        self.events.close()
+        self.busy(False)
+        self.status.set(text)
+        self.details.set('任务结束')
+        if error and self.mode=='send':
+            messagebox.showwarning('请检查发送板',text+'。无法确认射频状态，请关闭发送板电源。')
+        if self.closing:
+            self.root.destroy()
+
+    def poll(self):
         try:
             while True:
                 kind,data=self.events.get_nowait()
+                if kind in ('done','error'):
+                    self.finish(data,kind=='error')
+                    return
+                if self.cancelled:
+                    continue
+                if kind=='stage':
+                    self.stage=data
+                    self.status.set(data)
+                    continue
                 if kind=='update':
+                    self.deadline=time.monotonic()+TIMEOUT
                     a,b,moving=data
                     self.angle.set(f'{a:.3f}°')
                     self.details.set(('转动中' if moving else '保持中')+f'  ·  目标 {b:.3f}°')
-                    if self.mode=='send' and not self.stop.is_set():
+                    if self.mode=='send':
+                        self.stage='发送数据'
                         self.status.set('正在发送 · 显示值为已提交的设定方位，实测请看接收板 COM23')
-                else:
-                    self.busy(False)
-                    self.status.set(data)
-                    if kind=='error':
-                        messagebox.showerror('操作失败',data)
-                    if self.closing:
-                        self.root.destroy()
-                        return
         except queue.Empty:
             pass
-        self.root.after(50,self.tick)
+        except (EOFError,OSError):
+            self.finish('工作进程通信中断',True)
+            return
+        if not self.job.is_alive():
+            self.finish(f'工作进程异常退出 {self.job.exitcode}，请检查 Python 和 libiio 位数',True)
+        elif time.monotonic()>=self.deadline:
+            self.finish(f'{self.stage}超时。请核对发送板 URI、网卡和 IIO 服务。',True)
+
+    def tick(self):
+        if self.active:
+            self.poll()
+        if self.active or not self.closing:
+            self.root.after(50,self.tick)
 
     def cancel(self):
+        if not self.active or self.cancelled:
+            return
+        self.cancelled=True
+        if self.mode=='probe':
+            self.job.terminate()
+            self.finish('已取消只读检查，未写入板卡')
+            return
         self.stop.set()
-        self.status.set('正在停止，请等待…')
+        self.deadline=time.monotonic()+4
+        self.stage='停止'
+        self.status.set('正在停止，最多等待 4 秒…')
 
     def close(self):
         if self.active:
@@ -174,7 +212,33 @@ class App:
             self.root.destroy()
 
 
+def worker(mode,uri,motion,commands,events,stop):
+    def stage(text):
+        events.put(('stage',text))
+    try:
+        if mode!='preview':
+            stage('加载 libiio')
+            lib=bench.library()
+            stage('连接 '+uri)
+        data=frames(motion,commands,events,stop)
+        if mode=='probe':
+            a,b,d=bench.stream(lib,uri,stage=stage)
+            result=f'读取成功 · TX LO {a/1e6:g} MHz · PHY {b/1e6:g} MSPS · DMA {d/1e6:g} MSPS'
+        elif mode=='preview':
+            deadline=time.monotonic()
+            for _ in data:
+                deadline+=DT
+                stop.wait(max(0,deadline-time.monotonic()))
+            result='预览已停止'
+        else:
+            bench.stream(lib,uri,data,stage,stop)
+            result='发送任务已停止'
+        events.put(('done',result))
+    except Exception as exc:
+        events.put(('error',str(exc)))
+
 if __name__=='__main__':
+    mp.freeze_support()
     root=tk.Tk()
     App(root)
     root.mainloop()
