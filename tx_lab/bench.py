@@ -7,8 +7,7 @@ import numpy as np
 from signal_gen import BLOCK, FS
 
 P, S, Z = c.c_void_p, c.c_char_p, c.c_size_t
-LO = 1_000_000_000
-MUTE = -89.75
+
 
 
 def library():
@@ -32,7 +31,6 @@ def library():
     bind("context_find_device", P, P, S)
     bind("device_find_channel", P, P, S, c.c_bool)
     bind("channel_attr_read", c.c_ssize_t, P, S, P, Z)
-    bind("channel_attr_write", c.c_ssize_t, P, S, S)
     bind("channel_enable", None, P)
     bind("device_create_buffer", P, P, Z, c.c_bool)
     bind("buffer_start", P, P)
@@ -48,23 +46,23 @@ def check(value, name):
     return value
 
 
-def stream(lib, uri, frames=None, stage=lambda _: None, stop=None):
+def describe(info):
+    lo,phy,dma,bw,port,gain=info
+    return (f'TX1 · 端口 {port} · 衰减 {-gain:g} dB · LO {lo/1e6:g} MHz · '
+            f'带宽 {bw/1e6:g} MHz · PHY {phy/1e6:g} / DMA {dma/1e6:g} MSPS')
+
+
+def stream(lib, uri, frames=None, stage=lambda _: None, stop=None, expected=None):
     ctx = check(lib.create_context_from_uri(uri.encode()), "IIO context")
     buf = None
-    armed = False
     def channel(dev, name):
         return check(lib.device_find_channel(dev, name.encode(), True), name)
     def read(ch, name):
         s = c.create_string_buffer(256)
         if lib.channel_attr_read(ch, name.encode(), s, len(s)) <= 0:
             raise RuntimeError("Cannot read "+name)
-        return float(s.value.split()[0])
-    def setval(ch, name, value):
-        if lib.channel_attr_write(ch, name.encode(), str(value).encode()) < 0:
-            raise RuntimeError("Write failed: "+name)
-        actual = read(ch, name)
-        if abs(actual-value) > .001 or not np.isfinite(actual):
-            raise RuntimeError(f"{name}: expected {value}, got {actual}")
+        raw=s.value.decode("ascii").strip()
+        return raw if name=="rf_port_select" else float(raw.split()[0])
     try:
         if lib.context_set_timeout(ctx, 3000) < 0:
             raise RuntimeError("timeout setup failed")
@@ -72,26 +70,21 @@ def stream(lib, uri, frames=None, stage=lambda _: None, stop=None):
         phy = check(lib.context_find_device(ctx,b"ad9361-phy"), "PHY")
         dac = check(lib.context_find_device(ctx,b"cf-ad9361-dds-core-lpc"), "DAC")
         lo = channel(phy, "altvoltage1")
-        tx = [channel(phy, f"voltage{i}") for i in range(2)]
+        tx = channel(phy,"voltage0")
         iq = [channel(dac, f"voltage{i}") for i in range(2)]
-        tones = [channel(dac, f"altvoltage{i}") for i in range(8)]
-        info = (read(lo,"frequency"), read(tx[0],"sampling_frequency"), read(iq[0],"sampling_frequency"))
+        info = (read(lo,"frequency"),read(tx,"sampling_frequency"),read(iq[0],"sampling_frequency"),
+                read(tx,"rf_bandwidth"),read(tx,"rf_port_select"),read(tx,"hardwaregain"))
         if frames is None:
             return info
+        if expected != info:
+            raise RuntimeError("发射参数变化，请再点只读检查。"+describe(info))
+        if info[2] != FS:
+            raise RuntimeError("请在 IIO 设置 Transmit DMA 为 5000000。")
+        if info[4] != "A":
+            raise RuntimeError("本台架 TX1 接 A 路，请在 IIO 核对 RF Port Select。")
         if stop is not None and stop.is_set():
             return
-        stage("配置发送板")
-        armed = True
-        for ch in tx:
-            setval(ch, "hardwaregain", MUTE)
-        for ch in tones:
-            setval(ch,"scale",0)
-        setval(tones[0],"raw",0)
-        setval(tx[0],"sampling_frequency",FS)
-        setval(tx[0],"rf_bandwidth",3_000_000)
-        setval(lo,"frequency",LO)
-        if read(iq[0],"sampling_frequency") != FS:
-            raise RuntimeError("TX DMA must be 5000000. Disable FPGA interpolation.")
+        stage("打开 TX1 数据缓冲区")
         for ch in iq:
             lib.channel_enable(ch)
         buf = check(lib.device_create_buffer(dac,BLOCK,False), "noncyclic buffer")
@@ -107,7 +100,6 @@ def stream(lib, uri, frames=None, stage=lambda _: None, stop=None):
         push(silence)
         if stop is not None and stop.is_set():
             return
-        setval(tx[0],"hardwaregain",-60)
         for data in frames:
             if data.shape != (BLOCK,2) or data.dtype != np.dtype('<i2') or not data.flags.c_contiguous:
                 raise ValueError("invalid IQ block")
@@ -116,15 +108,6 @@ def stream(lib, uri, frames=None, stage=lambda _: None, stop=None):
             push(silence)
         time.sleep(.25)
     finally:
-        failures = []
-        if armed:
-            for ch in tx:
-                try:
-                    setval(ch,"hardwaregain",MUTE)
-                except Exception as exc:
-                    failures.append(str(exc))
         if buf:
             lib.buffer_destroy(buf)
         lib.context_destroy(ctx)
-        if failures:
-            raise RuntimeError("Could not confirm TX attenuation. Power off TX: "+str(failures))

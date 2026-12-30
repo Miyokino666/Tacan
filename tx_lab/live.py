@@ -37,11 +37,13 @@ def frames(motion, commands, events, stop):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("方位联调  |  LibreSDR TX1 · v1.1")
+        root.title("方位联调  |  LibreSDR TX1 · v1.2")
         self.ctx = mp.get_context("spawn")
         self.active = self.closing = False
         self.job = None
         self.uri = tk.StringVar()
+        self.snapshot=None
+        self.actual=tk.StringVar(value='先在 IIO 配置，再点只读检查。工具仅送 TX1 IQ。')
         self.route = tk.StringVar(value='最短')
         self.fields = [tk.StringVar(value=x) for x in ('115','150','6')]
         self.status = tk.StringVar(value='待机 · 尚未连接设备')
@@ -76,7 +78,8 @@ class App:
         self.entry=ttk.Entry(f,textvariable=self.uri,width=28)
         self.entry.pack(side='left',padx=6)
         self.probe=button(f,'只读检查',lambda:self.start('probe'))
-        ttk.Label(body,text='仅屏蔽箱内同轴衰减连接，拆除天线 · 1000 MHz LO · 5 MSPS · TX1',foreground='#934608').pack(anchor='w')
+        ttk.Label(body,textvariable=self.actual,wraplength=515).pack(anchor='w')
+        ttk.Label(body,text='仅屏蔽箱内同轴衰减连接，拆除天线 · DMA 5 MSPS · TX1',foreground='#934608').pack(anchor='w')
         f=row()
         self.preview=button(f,'离线预览',lambda:self.start('preview'))
         self.send=button(f,'开始发送…',lambda:self.start('send'))
@@ -114,8 +117,13 @@ class App:
             motion=None if mode=='probe' else Motion(*self.values())
         except ValueError as e:
             return messagebox.showerror('检查输入',str(e))
+        if mode=='probe':
+            self.snapshot=None
+            self.actual.set('等待读取…')
+        if mode=='send' and (self.snapshot is None or self.checked_uri!=uri):
+            return messagebox.showinfo('检查参数','先点只读检查，确认发送板参数。')
         if mode=='send' and not messagebox.askyesno('确认封闭台架',
-            f'确认 {uri} 是发送板，已拆除天线、接好同轴衰减器并在屏蔽箱内？\n将持续发送至手动停止。',default='no'):
+            f'{bench.describe(self.snapshot)}\n确认 {uri} 是发送板，已拆除天线、接好同轴衰减器并在屏蔽箱内？\n请确认衰减安全。工具不改衰减，停止推流不等于关闭射频。',default='no'):
             return
         self.commands=self.ctx.Queue()
         self.commands.cancel_join_thread()
@@ -126,10 +134,10 @@ class App:
         self.stage='启动任务'
         self.busy(True,mode)
         self.angle.set('— °')
-        self.status.set({'probe':'正在读取…','preview':'离线预览 · 不连接板卡','send':'正在配置发送板…'}[mode])
+        self.status.set({'probe':'正在读取…','preview':'离线预览 · 不连接板卡','send':'正在复核发送板…'}[mode])
         self.mode=mode
         self.job=self.ctx.Process(target=worker,daemon=True,
-            args=(mode,uri,motion,self.commands,self.events,self.stop))
+            args=(mode,uri,motion,self.commands,self.events,self.stop,self.snapshot))
         try:
             self.job.start()
         except Exception as exc:
@@ -147,6 +155,14 @@ class App:
         self.commands.close()
         self.events.close()
         self.busy(False)
+        if self.mode=='probe':
+            if error or isinstance(text,str):
+                self.actual.set('当前参数未确认')
+            else:
+                self.snapshot=text
+                self.checked_uri=self.uri.get().strip()
+                self.actual.set(bench.describe(text))
+                text='读取成功 · '+bench.describe(text)
         self.status.set(text)
         self.details.set('任务结束')
         if error and self.mode=='send':
@@ -212,7 +228,7 @@ class App:
             self.root.destroy()
 
 
-def worker(mode,uri,motion,commands,events,stop):
+def worker(mode,uri,motion,commands,events,stop,snapshot):
     def stage(text):
         events.put(('stage',text))
     try:
@@ -222,8 +238,7 @@ def worker(mode,uri,motion,commands,events,stop):
             stage('连接 '+uri)
         data=frames(motion,commands,events,stop)
         if mode=='probe':
-            a,b,d=bench.stream(lib,uri,stage=stage)
-            result=f'读取成功 · TX LO {a/1e6:g} MHz · PHY {b/1e6:g} MSPS · DMA {d/1e6:g} MSPS'
+            result=bench.stream(lib,uri,stage=stage)
         elif mode=='preview':
             deadline=time.monotonic()
             for _ in data:
@@ -231,8 +246,8 @@ def worker(mode,uri,motion,commands,events,stop):
                 stop.wait(max(0,deadline-time.monotonic()))
             result='预览已停止'
         else:
-            bench.stream(lib,uri,data,stage,stop)
-            result='发送任务已停止'
+            bench.stream(lib,uri,data,stage,stop,snapshot)
+            result='推流已停止，未修改射频参数，请在 IIO 确认发射状态'
         events.put(('done',result))
     except Exception as exc:
         events.put(('error',str(exc)))

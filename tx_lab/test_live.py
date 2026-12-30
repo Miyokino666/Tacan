@@ -19,7 +19,7 @@ class TestLive(unittest.TestCase):
         lib.buffer_step.return_value=4
         buf=c.create_string_buffer(BLOCK*4)
         lib.buffer_start.return_value=c.addressof(buf)
-        attrs={}
+        attrs={(b'voltage0',b'rf_port_select'):b'A', (b'voltage0',b'hardwaregain'):b'-60 dB'}
         def write(ch,name,value):
             attrs[ch,name]=value
             return len(value)
@@ -28,20 +28,29 @@ class TestLive(unittest.TestCase):
             return len(dest.value)
         lib.channel_attr_write.side_effect=write
         lib.channel_attr_read.side_effect=read
-        bench.stream(lib,"fake")
+        info=bench.stream(lib,"fake")
         lib.channel_attr_write.assert_not_called()
         sample=make_block(0,np.random.default_rng(1),Motion(0,0,1,'最短'),0)
         lib.buffer_push.return_value=BLOCK*4
         with patch('bench.time.sleep'):
-            bench.stream(lib,"fake",iter([sample]))
+            bench.stream(lib,"fake",iter([sample]),expected=info)
         self.assertEqual(lib.buffer_push.call_count,7)
         self.assertFalse(any(buf.raw))
         lib.buffer_push.return_value=-1
         with self.assertRaisesRegex(RuntimeError,"Short push"):
-            bench.stream(lib,"fake",iter([sample]))
+            bench.stream(lib,"fake",iter([sample]),expected=info)
         self.assertEqual(lib.buffer_destroy.call_count,2)
-        for ch in (b'voltage0',b'voltage1'):
-            self.assertEqual(float(attrs[ch,b'hardwaregain']),bench.MUTE)
+        attrs[b'voltage0',b'hardwaregain']=b'-70 dB'
+        with self.assertRaisesRegex(RuntimeError,'参数变化'):
+            bench.stream(lib,"fake",iter([sample]),expected=info)
+        for key,value,reason in [(b'sampling_frequency',b'16000000','DMA'),(b'rf_port_select',b'B','Port')]:
+            attrs[b'voltage0',key]=value
+            fresh=bench.stream(lib,"fake")
+            with self.assertRaisesRegex(RuntimeError,reason):
+                bench.stream(lib,"fake",iter([sample]),expected=fresh)
+            attrs.pop((b'voltage0',key))
+        self.assertEqual(lib.device_create_buffer.call_count,2)
+        lib.channel_attr_write.assert_not_called()
 
     def test_routes(self):
         self.assertEqual(Motion(350,10,2,'最短').at(1),0)
